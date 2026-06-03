@@ -41,7 +41,7 @@ android {
         }
     }
     defaultConfig {
-        applicationId "shutiao.reader"
+        applicationId "io.xiatou.reader"
         minSdk 26
         targetSdk 36
         versionCode 10000 + gitCommits
@@ -71,6 +71,7 @@ android {
     androidResources {
         localeFilters += ["en", "zh", "zh-rHK", "zh-rTW"]
     }
+
     buildTypes {
         release {
             if (project.hasProperty("RELEASE_STORE_FILE")) {
