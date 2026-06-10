@@ -939,6 +939,8 @@
     <string name="open_in_browser">open in browser</string>
     <string name="copy_url">copy url</string>
     <string name="full_screen">full screen</string>
+    <string name="picture_in_picture">picture in picture</string>
+    <string name="play_pause">play/pause</string>
     <string name="resolution">resolution</string>
     <string name="open_fun">open function</string>
     <string name="use_browser_open">Is it opened in an external browser?</string>

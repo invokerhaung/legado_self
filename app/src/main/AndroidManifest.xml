@@ -57,7 +57,9 @@
         <activity
             android:name=".ui.book.video.VideoPlayActivity"
             android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
-            android:launchMode="standard" />
+            android:launchMode="standard"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true" />
         <!-- 主入口 -->
         <activity
             android:name=".ui.welcome.WelcomeActivity"

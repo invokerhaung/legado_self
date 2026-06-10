@@ -1,13 +1,22 @@
 package io.legado.app.ui.book.video
 
 import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.drawable.Icon
 import android.icu.text.SimpleDateFormat
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.view.GestureDetector
 import android.view.Menu
 import android.view.MenuItem
@@ -61,6 +70,7 @@ import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toggleSystemBar
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -73,6 +83,8 @@ class VideoPlayActivity : VMBaseActivity<ActivityVideoPlayBinding, VideoViewMode
     override val viewModel by viewModels<VideoViewModel>()
     private val adapter by lazy { ChapterListAdapter(this, this) }
     private var hasRefreshedOnPlayError = false
+    private var pipJob: kotlinx.coroutines.Job? = null
+    private var pipReceiver: PipBroadcastReceiver? = null
 
     private val player: androidx.media3.exoplayer.ExoPlayer?
         get() = binding.ivPlayer.player as? androidx.media3.exoplayer.ExoPlayer
@@ -308,6 +320,9 @@ class VideoPlayActivity : VMBaseActivity<ActivityVideoPlayBinding, VideoViewMode
             }
             true
         }
+        binding.ivPlayer.findViewById<View>(R.id.btn_pip)?.setOnClickListener {
+            enterPipMode()
+        }
         onBackPressedDispatcher.addCallback(this) {
             when {
                 resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE -> {
@@ -318,6 +333,7 @@ class VideoPlayActivity : VMBaseActivity<ActivityVideoPlayBinding, VideoViewMode
                 }
 
                 supportActionBar?.isShowing == false -> setFullScreen(false)
+                player?.isPlaying == true -> enterPipMode()
                 else -> finish()
             }
         }
@@ -513,6 +529,121 @@ class VideoPlayActivity : VMBaseActivity<ActivityVideoPlayBinding, VideoViewMode
         else viewModel.chapterListData.value?.let { showChapterList(it) }
     }
 
+    @SuppressLint("NewApi")
+    private fun enterPipMode() {
+        val p = player ?: return
+        registerPipReceiver()
+        PipBroadcastReceiver.playerInstance = p
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(p.videoSize.width.coerceAtLeast(16), p.videoSize.height.coerceAtLeast(9)))
+            .setActions(buildPipActions())
+            .apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setAutoEnterEnabled(false)
+                }
+            }
+            .build()
+        enterPictureInPictureMode(params)
+    }
+
+    @SuppressLint("NewApi")
+    private fun buildPipActions(): List<RemoteAction> {
+        val rewindIcon = Icon.createWithResource(this, R.drawable.ic_fast_rewind)
+        val rewindIntent = PendingIntent.getBroadcast(
+            this, 0,
+            Intent(PipBroadcastReceiver.ACTION_PIP_CONTROL).apply {
+                putExtra(PipBroadcastReceiver.EXTRA_CONTROL_TYPE, PipBroadcastReceiver.CONTROL_REWIND)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val rewindAction = RemoteAction(rewindIcon, getString(R.string.fast_rewind), getString(R.string.fast_rewind), rewindIntent)
+
+        val p = player
+        val playPauseIcon = if (p?.isPlaying == true) {
+            Icon.createWithResource(this, R.drawable.ic_pause_24dp)
+        } else {
+            Icon.createWithResource(this, R.drawable.ic_play_24dp)
+        }
+        val playPauseIntent = PendingIntent.getBroadcast(
+            this, 1,
+            Intent(PipBroadcastReceiver.ACTION_PIP_CONTROL).apply {
+                putExtra(PipBroadcastReceiver.EXTRA_CONTROL_TYPE, PipBroadcastReceiver.CONTROL_PLAY_PAUSE)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val playPauseAction = RemoteAction(playPauseIcon, getString(R.string.play_pause), getString(R.string.play_pause), playPauseIntent)
+
+        val forwardIcon = Icon.createWithResource(this, R.drawable.ic_fast_forward)
+        val forwardIntent = PendingIntent.getBroadcast(
+            this, 2,
+            Intent(PipBroadcastReceiver.ACTION_PIP_CONTROL).apply {
+                putExtra(PipBroadcastReceiver.EXTRA_CONTROL_TYPE, PipBroadcastReceiver.CONTROL_FAST_FORWARD)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val forwardAction = RemoteAction(forwardIcon, getString(R.string.fast_forward), getString(R.string.fast_forward), forwardIntent)
+
+        return listOf(rewindAction, playPauseAction, forwardAction)
+    }
+
+    private fun registerPipReceiver() {
+        if (pipReceiver == null) {
+            pipReceiver = PipBroadcastReceiver()
+            val filter = IntentFilter(PipBroadcastReceiver.ACTION_PIP_CONTROL)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(pipReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(pipReceiver, filter)
+            }
+        }
+    }
+
+    private fun unregisterPipReceiver() {
+        pipReceiver?.let {
+            unregisterReceiver(it)
+            pipReceiver = null
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            binding.recyclerView.isVisible = false
+            binding.titleBar.isVisible = false
+            binding.ivPlayer.useController = false
+            startPipPlaybackUpdates()
+        } else {
+            binding.titleBar.isVisible = true
+            binding.ivPlayer.useController = true
+            viewModel.chapterListData.value?.let { showChapterList(it) }
+            stopPipPlaybackUpdates()
+            unregisterPipReceiver()
+            PipBroadcastReceiver.playerInstance = null
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private fun startPipPlaybackUpdates() {
+        pipJob?.cancel()
+        pipJob = lifecycleScope.launch {
+            while (true) {
+                val p = player ?: break
+                PipBroadcastReceiver.playerInstance = p
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(p.videoSize.width.coerceAtLeast(16), p.videoSize.height.coerceAtLeast(9)))
+                    .setActions(buildPipActions())
+                    .build()
+                setPictureInPictureParams(params)
+                kotlinx.coroutines.delay(1000)
+            }
+        }
+    }
+
+    private fun stopPipPlaybackUpdates() {
+        pipJob?.cancel()
+        pipJob = null
+    }
+
     private fun showChapterList(list: List<BookChapter>) {
         if (list.size > 1) {
             binding.recyclerView.isVisible = true
@@ -613,15 +744,33 @@ class VideoPlayActivity : VMBaseActivity<ActivityVideoPlayBinding, VideoViewMode
 
     override fun onPause() {
         super.onPause()
-        ReadTimeRecorder.end(ReadTimeRecorder.Source.VIDEO)
-        val currentPlayer = player
-        viewModel.saveRead(
-            if ((currentPlayer?.currentPosition ?: 0) > (currentPlayer?.duration ?: 1) - 1000) 0L
-            else currentPlayer?.currentPosition ?: 0L
-        )
+        if (!isInPictureInPictureMode) {
+            ReadTimeRecorder.end(ReadTimeRecorder.Source.VIDEO)
+            val currentPlayer = player
+            viewModel.saveRead(
+                if ((currentPlayer?.currentPosition ?: 0) > (currentPlayer?.duration ?: 1) - 1000) 0L
+                else currentPlayer?.currentPosition ?: 0L
+            )
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isInPictureInPictureMode) {
+            player?.pause()
+            ReadTimeRecorder.end(ReadTimeRecorder.Source.VIDEO)
+            val currentPlayer = player
+            viewModel.saveRead(
+                if ((currentPlayer?.currentPosition ?: 0) > (currentPlayer?.duration ?: 1) - 1000) 0L
+                else currentPlayer?.currentPosition ?: 0L
+            )
+        }
     }
 
     override fun onDestroy() {
+        stopPipPlaybackUpdates()
+        unregisterPipReceiver()
+        PipBroadcastReceiver.playerInstance = null
         if (!isChangingConfigurations) {
             ReadTimeRecorder.endImmediately(ReadTimeRecorder.Source.VIDEO)
         }

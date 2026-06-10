@@ -1,0 +1,572 @@
+# Flutter 视频解析移植计划
+
+## 目标
+
+在 Flutter 项目中实现与 Legado 相同的视频解析规则，支持从书源获取视频资源并播放。
+
+## 视频解析流程
+
+```
+用户打开视频
+    │
+    ├── 1. 获取 BookSource (书源配置)
+    │
+    ├── 2. 获取章节内容 (WebBook.getContentAwait)
+    │       ├── 构建 AnalyzeUrl (URL解析+HTTP请求)
+    │       ├── 执行 content 规则 (AnalyzeRule)
+    │       └── 返回视频URL或VideoSource JSON
+    │
+    ├── 3. 解析视频内容 (parseVideoContent)
+    │       ├── 分支1: JSON格式 → VideoSource
+    │       ├── 分支2: name::url 格式 → 多分辨率
+    │       └── 分支3: 直接URL或 #BASE: 格式
+    │
+    └── 4. 播放视频 (ExoPlayer/media_kit)
+```
+
+## 移植阶段
+
+### 阶段一：核心数据模型 (1-2天)
+
+**目标**: 定义与 Legado 兼容的数据结构
+
+**文件清单**:
+
+```
+lib/models/
+├── book_source.dart          # 书源配置
+├── book_info_rule.dart       # 书籍信息规则
+├── search_rule.dart          # 搜索规则
+├── toc_rule.dart             # 目录规则
+├── content_rule.dart         # 正文规则
+├── video_source.dart         # 视频源配置
+├── video_resolution.dart     # 视频分辨率
+└── rule_data_interface.dart  # 规则数据接口
+```
+
+**验收标准**:
+
+- [ ] 所有数据模型支持 JSON 序列化/反序列化
+- [ ] 与 Legado 书源 JSON 格式完全兼容
+- [ ] 包含单元测试验证序列化正确性
+
+---
+
+### 阶段二：规则分析器 (2-3天)
+
+**目标**: 实现规则字符串的切分和解析
+
+**依赖包**:
+
+```yaml
+dependencies:
+  json_path: ^2.0.0        # JsonPath 解析
+  html: ^0.15.0            # HTML 解析
+  xpath_selector: ^3.0.0   # XPath 解析 (如有)
+```
+
+**文件清单**:
+
+```
+lib/analyze_rule/
+├── rule_analyzer.dart        # 规则切分器
+├── rule_combiner.dart        # 结果组合器
+└── source_rule.dart          # 规则源
+```
+
+**核心逻辑**:
+
+- `splitRule()` - 按 `&&`、`||`、`%%` 切分规则
+- `innerRule()` - 替换 `{$.rule}` 和 `{{js}}` 内嵌规则
+- 平衡组匹配（括号、方括号）
+
+**验收标准**:
+
+- [ ] 正确切分含嵌套括号的规则
+- [ ] 处理引号内的转义字符
+- [ ] 通过 Legado 规则测试用例
+
+---
+
+### 阶段三：JS 引擎集成 (3-5天)
+
+**目标**: 集成 JavaScript 执行引擎
+
+**依赖包**:
+
+```yaml
+dependencies:
+  flutter_js: ^0.8.0       # JS 引擎 (推荐)
+  # 或
+  flutter_quickjs: ^1.0.0  # QuickJS 引擎
+```
+
+**文件清单**:
+
+```
+lib/js_engine/
+├── js_engine.dart            # JS 引擎封装
+├── js_extensions.dart        # JS 扩展函数
+└── js_bindings.dart          # JS 绑定变量
+```
+
+**JS 绑定变量** (需实现):
+
+- `java` - JsExtensions 实例
+- `cookie` - Cookie 存储
+- `cache` - 缓存管理
+- `source` - 书源配置
+- `book` - 书籍信息
+- `result` - 上一步结果
+- `baseUrl` - 基础 URL
+
+**验收标准**:
+
+- [ ] 支持 ES6 语法
+- [ ] 支持 `@js:...` 和 `<js>...</js>` 执行
+- [ ] 支持 `{{...}}` 变量替换
+- [ ] 支持 JsExtensions 中的常用方法
+
+---
+
+### 阶段四：HTTP 客户端 (2-3天)
+
+**目标**: 实现支持代理、Cookie、自定义 Headers 的 HTTP 客户端
+
+**依赖包**:
+
+```yaml
+dependencies:
+  dio: ^5.0.0              # HTTP 客户端
+  cookie_jar: ^4.0.0       # Cookie 管理
+```
+
+**文件清单**:
+
+```
+lib/http/
+├── http_client.dart          # HTTP 客户端封装
+├── cookie_store.dart         # Cookie 存储
+└── analyze_url.dart          # URL 解析器
+```
+
+**核心功能**:
+
+- GET/POST 请求
+- 自定义 Headers
+- Cookie 自动管理
+- 代理支持
+- 重试机制
+
+**验收标准**:
+
+- [ ] 支持 Legado 的 URL 选项格式 `{method, headers, body, ...}`
+- [ ] 正确处理 Cookie
+- [ ] 支持 `data:` URI
+
+---
+
+### 阶段五：HTML/CSS 解析器 (3-5天)
+
+**目标**: 实现 JSoup 兼容的 CSS 选择器解析
+
+**依赖包**:
+
+```yaml
+dependencies:
+  html: ^0.15.0            # HTML 解析
+  csslib: ^1.0.0           # CSS 解析
+```
+
+**文件清单**:
+
+```
+lib/analyze_rule/
+├── analyze_by_jsoup.dart     # CSS 选择器解析
+├── elements_single.dart      # 元素选择器
+└── css_selector.dart         # CSS 选择器实现
+```
+
+**核心功能**:
+
+- CSS 选择器 (`tag`, `.class`, `#id`, `[attr]`)
+- 索引选择 (`tag.div.-1:10:2` 或 `tag.div[-1, 3:-2:-10]`)
+- 属性提取 (`text`, `html`, `ownText`, 属性名)
+- `@` 级联选择
+- `&&`/`||`/`%%` 组合逻辑
+
+**验收标准**:
+
+- [ ] 支持 Legado 的 CSS 选择器语法
+- [ ] 支持自定义索引语法
+- [ ] 通过 JSoup 解析测试用例
+
+---
+
+### 阶段六：JsonPath/XPath 解析器 (1-2天)
+
+**目标**: 实现 JSON 和 XML/HTML 的路径解析
+
+**依赖包**:
+
+```yaml
+dependencies:
+  json_path: ^2.0.0        # JsonPath
+  xml: ^6.0.0              # XML 解析 (可选)
+```
+
+**文件清单**:
+
+```
+lib/analyze_rule/
+├── analyze_by_jsonpath.dart  # JsonPath 解析
+└── analyze_by_xpath.dart     # XPath 解析
+```
+
+**核心功能**:
+
+- JsonPath 表达式 (`$.store.book[0].title`)
+- `{$.rule}` 内嵌规则替换
+- XPath 表达式 (`//div[@class='content']`)
+- `/@attr` 属性提取
+
+**验收标准**:
+
+- [ ] 支持标准 JsonPath 语法
+- [ ] 支持 `&&`/`||` 组合
+- [ ] 通过 JsonPath/XPath 测试用例
+
+---
+
+### 阶段七：正则解析器 (1天)
+
+**目标**: 实现正则表达式解析
+
+**文件清单**:
+
+```
+lib/analyze_rule/
+└── analyze_by_regex.dart     # 正则解析
+```
+
+**核心功能**:
+
+- 正则匹配和分组提取
+- 多级正则（`&&` 分隔）
+- `$1`, `$2` 分组引用
+
+**验收标准**:
+
+- [ ] 支持正则分组提取
+- [ ] 支持多级正则链式执行
+
+---
+
+### 阶段八：规则引擎集成 (2-3天)
+
+**目标**: 整合所有解析器，实现统一的规则分发
+
+**文件清单**:
+
+```
+lib/analyze_rule/
+├── analyze_rule.dart         # 规则引擎主类
+└── mode.dart                 # 解析模式枚举
+```
+
+**核心逻辑**:
+
+- 规则前缀识别 (`@CSS:`, `@XPath:`, `@Json:`, `@js:`)
+- 自动模式选择 (`$.` → Json, `/` → XPath)
+- `@put`/`@get` 变量管理
+- `##` 正则替换语法
+
+**验收标准**:
+
+- [ ] 正确识别规则前缀
+- [ ] 自动选择解析模式
+- [ ] 支持变量存储和获取
+- [ ] 通过综合规则测试
+
+---
+
+### 阶段九：视频内容解析 (1-2天)
+
+**目标**: 实现视频内容的特殊解析逻辑
+
+**文件清单**:
+
+```
+lib/video/
+├── video_parser.dart         # 视频内容解析
+└── video_source.dart         # 视频源模型
+```
+
+**核心逻辑** (来自 VideoViewModel.parseVideoContent):
+
+1. JSON 格式 → VideoSource
+2. `name::url` 多行格式 → 多分辨率列表
+3. 直接 URL 或 `#BASE:` 格式
+
+**验收标准**:
+
+- [ ] 支持三种视频内容格式
+- [ ] 正确解析多分辨率配置
+- [ ] 处理 `#BASE:` Referer 注入
+
+---
+
+### 阶段十：WebView 集成 (2-3天)
+
+**目标**: 实现无头 WebView 用于 JS 执行和资源嗅探
+
+**依赖包**:
+
+```yaml
+dependencies:
+  webview_flutter: ^4.0.0    # WebView
+  # 或
+  flutter_inappwebview: ^6.0.0  # 更强大的 WebView
+```
+
+**文件清单**:
+
+```
+lib/webview/
+├── backstage_webview.dart    # 无头 WebView
+└── sniffer_webview.dart      # 资源嗅探 WebView
+```
+
+**核心功能**:
+
+- 无头 WebView 加载页面
+- 执行自定义 JS
+- 资源 URL 嗅探 (`sourceRegex`)
+
+**验收标准**:
+
+- [ ] 支持 WebView 加载和 JS 执行
+- [ ] 支持资源嗅探模式
+- [ ] 正确处理页面跳转
+
+---
+
+### 阶段十一：视频播放器集成 (2-3天)
+
+**目标**: 集成视频播放器，支持 HLS/DASH 等流媒体
+
+**依赖包**:
+
+```yaml
+dependencies:
+  media_kit: ^1.0.0          # 推荐，底层 mpv
+  media_kit_video: ^1.0.0
+  # 或
+  video_player: ^2.0.0       # 官方包
+  # 或
+  fvp: ^1.0.0               # 基于 FFmpeg
+```
+
+**文件清单**:
+
+```
+lib/player/
+├── video_player.dart         # 播放器封装
+└── media_item.dart           # 媒体项构建
+```
+
+**核心功能**:
+
+- HLS/DASH 流媒体播放
+- 自定义 Headers 支持
+- 多分辨率切换
+- 播放进度保存/恢复
+
+**验收标准**:
+
+- [ ] 支持 HLS (m3u8) 播放
+- [ ] 支持自定义 Headers (Referer, User-Agent)
+- [ ] 支持多分辨率切换
+- [ ] 支持播放进度保存
+
+---
+
+### 阶段十二：数据库集成 (2-3天)
+
+**目标**: 存储书源、书籍、章节等数据
+
+**依赖包**:
+
+```yaml
+dependencies:
+  drift: ^2.0.0              # 推荐，类型安全
+  sqlite3_flutter_libs: ^0.5.0
+  # 或
+  sqflite: ^2.0.0           # 更简单
+  # 或
+  isar: ^3.0.0              # NoSQL 方案
+```
+
+**文件清单**:
+
+```
+lib/database/
+├── app_database.dart         # 数据库定义
+├── book_source_dao.dart      # 书源 DAO
+├── book_dao.dart             # 书籍 DAO
+└── chapter_dao.dart          # 章节 DAO
+```
+
+**数据表**:
+
+- `book_sources` - 书源配置
+- `books` - 书籍信息
+- `chapters` - 章节信息
+- `search_history` - 搜索历史
+
+**验收标准**:
+
+- [ ] 支持书源导入/导出
+- [ ] 支持书籍和章节 CRUD
+- [ ] 支持阅读进度保存
+
+---
+
+### 阶段十三：UI 界面 (3-5天)
+
+**目标**: 实现视频播放界面
+
+**文件清单**:
+
+```
+lib/ui/
+├── video/
+│   ├── video_play_page.dart      # 视频播放页
+│   ├── video_player_widget.dart  # 播放器组件
+│   ├── resolution_selector.dart  # 分辨率选择器
+│   └── chapter_list_drawer.dart  # 章节列表抽屉
+└── source/
+    ├── source_import_page.dart   # 书源导入页
+    └── source_manage_page.dart   # 书源管理页
+```
+
+**验收标准**:
+
+- [ ] 视频播放界面
+- [ ] 多分辨率切换
+- [ ] 章节列表
+- [ ] 播放进度保存/恢复
+- [ ] 书源导入/管理
+
+---
+
+## 技术选型建议
+
+### 推荐方案
+
+| 模块        | 推荐方案                 | 备选方案            |
+| ----------- | ------------------------ | ------------------- |
+| JS 引擎     | flutter_js               | flutter_quickjs     |
+| HTTP 客户端 | dio                      | http                |
+| HTML 解析   | html + 自定义 CSS 选择器 | beautiful_soup_dart |
+| JsonPath    | json_path                | -                   |
+| 视频播放    | media_kit                | video_player / fvp  |
+| 数据库      | drift                    | sqflite / isar      |
+| WebView     | flutter_inappwebview     | webview_flutter     |
+
+### 依赖版本锁定
+
+```yaml
+# pubspec.yaml
+dependencies:
+  flutter_js: ^0.8.0
+  dio: ^5.0.0
+  json_path: ^2.0.0
+  html: ^0.15.0
+  media_kit: ^1.0.0
+  media_kit_video: ^1.0.0
+  drift: ^2.0.0
+  sqlite3_flutter_libs: ^0.5.0
+  flutter_inappwebview: ^6.0.0
+```
+
+---
+
+## 测试策略
+
+### 单元测试
+
+每个阶段完成后，编写单元测试验证：
+
+1. **数据模型测试** - JSON 序列化/反序列化
+2. **规则解析测试** - 使用 Legado 的测试用例
+3. **JS 引擎测试** - 执行示例 JS 代码
+4. **HTTP 客户端测试** - 请求构建和响应解析
+
+### 集成测试
+
+1. **书源导入测试** - 导入 Legado 书源 JSON
+2. **视频解析测试** - 解析真实书源获取视频
+3. **播放测试** - 播放 HLS 视频流
+
+### 测试用例来源
+
+从 Legado 项目中提取测试用例：
+
+- `app/src/test/` 目录下的测试文件
+- 书源 JSON 示例
+
+---
+
+## 风险评估
+
+| 风险             | 影响 | 缓解措施                           |
+| ---------------- | ---- | ---------------------------------- |
+| JS 引擎兼容性    | 高   | 优先使用 flutter_js，有活跃维护    |
+| CSS 选择器复杂度 | 高   | 可考虑复用浏览器引擎               |
+| WebView 平台差异 | 中   | 使用 flutter_inappwebview 统一 API |
+| 书源格式变化     | 低   | 保持与 Legado 同步更新             |
+
+---
+
+## 时间估算
+
+| 阶段                   | 预计时间     | 依赖           |
+| ---------------------- | ------------ | -------------- |
+| 阶段一：数据模型       | 1-2 天       | 无             |
+| 阶段二：规则分析器     | 2-3 天       | 阶段一         |
+| 阶段三：JS 引擎        | 3-5 天       | 阶段二         |
+| 阶段四：HTTP 客户端    | 2-3 天       | 阶段三         |
+| 阶段五：HTML 解析器    | 3-5 天       | 阶段二         |
+| 阶段六：JsonPath/XPath | 1-2 天       | 阶段二         |
+| 阶段七：正则解析器     | 1 天         | 阶段二         |
+| 阶段八：规则引擎集成   | 2-3 天       | 阶段三-七      |
+| 阶段九：视频内容解析   | 1-2 天       | 阶段八         |
+| 阶段十：WebView 集成   | 2-3 天       | 阶段四         |
+| 阶段十一：播放器集成   | 2-3 天       | 阶段九         |
+| 阶段十二：数据库集成   | 2-3 天       | 阶段一         |
+| 阶段十三：UI 界面      | 3-5 天       | 阶段十一、十二 |
+| **总计**               | **25-40 天** | -              |
+
+---
+
+## 快速启动
+
+如果只需要最小可用版本（MVP），可以优先实现：
+
+1. **阶段一** - 数据模型
+2. **阶段二** - 规则分析器
+3. **阶段三** - JS 引擎（简化版）
+4. **阶段四** - HTTP 客户端
+5. **阶段八** - 规则引擎集成
+6. **阶段九** - 视频内容解析
+7. **阶段十一** - 播放器集成
+
+**MVP 预计时间**: 12-18 天
+
+**MVP 功能**:
+
+- 导入书源 JSON
+- 解析视频规则获取 URL
+- 播放 HLS 视频
+- 基本的多分辨率支持
